@@ -1,4 +1,6 @@
 from .client import Client, Unknown
+from .messages import MessageType
+from .types import StateValueType
 from eshet.exceptions import ErrorValue
 import pytest
 import asyncio
@@ -256,3 +258,45 @@ async def test_state_no_setter_error(client, client2):
 
 def test_Unknown_bool():
     assert not Unknown
+
+
+@pytest.mark.parametrize("state", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_callback_error_does_not_interrupt_notifications(
+    state, asynchronous, caplog
+):
+    # Exercise message dispatch without opening a connection to a server.
+    c = Client()
+    await c.close()
+    path = "/sensor"
+    received = []
+
+    def fail(value):
+        raise ValueError("callback failed")
+
+    async def fail_async(value):
+        await asyncio.sleep(0)
+        fail(value)
+
+    if state:
+        c.observed_state_values[path] = Unknown
+        register = c.state_observe
+    else:
+        register = c.event_listen_cb
+    await register(path, fail_async if asynchronous else fail)
+    await register(path, received.append)
+
+    for value in [1, 2]:
+        if state:
+            msg = (MessageType.state_changed, path, (StateValueType.known, value))
+        else:
+            msg = (MessageType.event_notify, path, value)
+        c._Client__handle_message(msg)
+
+    await asyncio.gather(*c.tasks)
+    assert received == [1, 2]
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 2
+    for record in errors:
+        assert path in record.getMessage()
+        assert isinstance(record.exc_info[1], ValueError)

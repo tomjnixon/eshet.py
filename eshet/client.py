@@ -193,7 +193,7 @@ class Client:
                 self.__wrap_call(reply_id, self.actions[path], *args)
             case (MessageType.event_notify, path, value):
                 for cb in self.listens[path]:
-                    self.__run_in_task_if_coroutine(cb(value))
+                    self.__notify(path, cb, value)
             case (MessageType.state_changed, path, known_unknown):
                 self.__state_update(path, known_unknown)
             case (MessageType.state_set, reply_id, path, value):
@@ -242,10 +242,22 @@ class Client:
 
     # utilities
 
-    def __run_in_task_if_coroutine(self, x):
-        """if x is a coroutine, run it in a task, saved in self.tasks"""
-        if asyncio.iscoroutine(x):
-            create_task_in_set(self.tasks, x)
+    def __notify(self, path, cb, value):
+        """Run synchronous callbacks inline without failing the connection."""
+        try:
+            result = cb(value)
+        except Exception:
+            self.logger.exception("error in callback for %s", path)
+            return
+
+        if asyncio.iscoroutine(result):
+            create_task_in_set(self.tasks, self.__await_callback(path, result))
+
+    async def __await_callback(self, path, result):
+        try:
+            await result
+        except Exception:
+            self.logger.exception("error in callback for %s", path)
 
     def __make_absolute(self, path: str) -> str:
         """get the absolute path for a path relative to base"""
@@ -436,6 +448,6 @@ class Client:
         else:
             self.observed_state_values[path] = value
             for cb in self.observes[path]:
-                self.__run_in_task_if_coroutine(cb(value))
+                self.__notify(path, cb, value)
 
         return value
